@@ -1,221 +1,110 @@
-
-#define _POSIX_C_SOURCE 200809L
-// This tells compatible system headers to expose interfaces associated with POSIX.1-2008, where applicable.
-
-#include <arpa/inet.h>
-#include <errno.h>
-#include <netinet/in.h>
-#include <poll.h>
+#define _GNU_SOURCE
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/socket.h>
 #include <unistd.h>
 
-#define LISTEN_PORT 8080
-#define BACKEND_PORT 9001
-#define BUFFER_SIZE 4096
+#include "../common/log.h"
+#include "../common/net_utils.h"
+#include "../core/event_loop.h"
+#include "../core/listener.h"
 
-// this function creates the listening socket for xlb
-static int create_listener(int port)
+static event_loop_t *g_loop = NULL;
+
+static void handle_signal(int sig)
 {
-    int fd = socket(AF_INET, SOCK_STREAM, 0); // creates the socket
-    if (fd == -1) {
-        perror("socket");
-        return -1;
-    }
-    int opt = 1;
-    if (setsockopt(fd, SOL_SOCKET, SO_REUSEADDR,
-                   &opt, sizeof(opt)) == -1) {
-        perror("setsockopt");
-        close(fd);
-        return -1;
-    }
-
-    struct sockaddr_in addr = {
-        .sin_family = AF_INET,
-        .sin_port = htons(port),
-        .sin_addr.s_addr = htonl(INADDR_ANY)
-    };
-
-    if (bind(fd, (struct sockaddr *)&addr, sizeof(addr)) == -1) { // assigns its local address
-        perror("bind");
-        close(fd);
-        return -1;
-    }
-
-    if (listen(fd, 128) == -1) { // makes it a listening socket
-        perror("listen");
-        close(fd);
-        return -1;
-    }
-
-    return fd;
-}
-
-// This creates the second TCP connection, from xlb to the backend.
-static int connect_backend(void)
-{
-    int fd = socket(AF_INET, SOCK_STREAM, 0);
-    if (fd == -1) {
-        perror("backend socket");
-        return -1;
-    }
-
-    struct sockaddr_in addr = {
-        .sin_family = AF_INET,
-        .sin_port = htons(BACKEND_PORT)
-    };
-
-    if (inet_pton(AF_INET, "127.0.0.1",
-                  &addr.sin_addr) != 1) {
-        fprintf(stderr, "Invalid backend address\n");
-        close(fd);
-        return -1;
-    }
-
-    if (connect(fd, (struct sockaddr *)&addr,
-                sizeof(addr)) == -1) {
-        perror("connect backend");
-        close(fd);
-        return -1;
-    }
-
-    return fd;
-}
-
-/* This initial version uses blocking sockets. */
-static int send_all(int fd, const char *buf, size_t len)
-{
-    size_t sent = 0;
-
-    while (sent < len) {
-        ssize_t n = send(fd, buf + sent, len - sent,
-                         MSG_NOSIGNAL);
-
-        if (n > 0) {
-            sent += (size_t)n;
-        } else if (n == -1 && errno == EINTR) {
-            continue;
-        } else {
-            if (n == 0)
-                errno = EPIPE;
-
-            perror("send");
-            return -1;
-        }
-    }
-
-    return 0;
-}
-// either side can send data at any time, so management of this is done by this function
-static void relay(int client_fd, int backend_fd)
-{
-    struct pollfd fds[2] = {
-        { .fd = client_fd,  .events = POLLIN }, // POLLIN = Notify us when data can be read
-        { .fd = backend_fd, .events = POLLIN }
-    };
-
-    int client_read_open = 1;
-    int backend_read_open = 1;
-
-    while (client_read_open || backend_read_open) {
-        int rc = poll(fds, 2, -1);
-
-        if (rc == -1) {
-            if (errno == EINTR)
-                continue;
-
-            perror("poll");
-            break;
-        }
-
-        for (int i = 0; i < 2; i++) {
-            int *read_open = (i == 0)
-                ? &client_read_open : &backend_read_open;
-
-            if (!*read_open)
-                continue;
-
-            if (!(fds[i].revents &
-                  (POLLIN | POLLHUP | POLLERR | POLLNVAL)))
-                continue;
-
-            if (fds[i].revents & POLLNVAL) {
-                *read_open = 0;
-                shutdown(fds[1 - i].fd, SHUT_WR);
-                continue;
-            }
-
-            char buf[BUFFER_SIZE];
-            ssize_t n = recv(fds[i].fd, buf, sizeof(buf), 0);
-
-            if (n > 0) {
-                if (send_all(fds[1 - i].fd, buf,
-                             (size_t)n) == -1) {
-                    client_read_open = 0;
-                    backend_read_open = 0;
-                    break;
-                }
-            } else if (n == 0) {
-                *read_open = 0;
-                shutdown(fds[1 - i].fd, SHUT_WR);
-            } else if (errno != EINTR && errno != EAGAIN && // if n == -1 case
-                       errno != EWOULDBLOCK) {
-                perror("recv");
-                client_read_open = 0;
-                backend_read_open = 0;
-                break;
-            }
-        }
-
-        fds[0].events = client_read_open ? POLLIN : 0;
-        fds[1].events = backend_read_open ? POLLIN : 0;
+    (void)sig;
+    LOG_INFO("Shutdown signal received, stopping event loop...");
+    if (g_loop) {
+        event_loop_stop(g_loop);
     }
 }
 
-int main(void)
+static void on_client_accepted(int client_fd,
+                               const struct sockaddr_in *client_addr,
+                               proxy_mode_t mode,
+                               void *user_data)
 {
-    int listener = create_listener(LISTEN_PORT);
-    if (listener == -1)
+    (void)user_data;
+
+    char addr_str[64];
+    net_format_ip_port(client_addr, addr_str, sizeof(addr_str));
+
+    LOG_INFO("New connection accepted: %s (mode: %s, fd: %d)",
+             addr_str,
+             mode == PROXY_MODE_L4_TCP ? "L4_TCP" : "L7_HTTP",
+             client_fd);
+
+    /* For Milestone 1 verification: Send a banner and close socket */
+    const char *banner = "HTTP/1.1 200 OK\r\n"
+                         "Content-Length: 53\r\n"
+                         "Connection: close\r\n\r\n"
+                         "NetRelay Core I/O Engine and Non-Blocking epoll OK!\n";
+
+    ssize_t sent = send(client_fd, banner, strlen(banner), MSG_NOSIGNAL);
+    (void)sent;
+
+    close(client_fd);
+    LOG_INFO("Client %s handled and closed (Milestone 1 check)", addr_str);
+}
+
+int main(int argc, char **argv)
+{
+    (void)argc;
+    (void)argv;
+
+    uint16_t listen_port = 8080;
+    const char *bind_ip = "0.0.0.0";
+
+    /* Set up signal handlers for graceful shutdown */
+    struct sigaction sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.sa_handler = handle_signal;
+    sigemptyset(&sa.sa_mask);
+    sigaction(SIGINT, &sa, NULL);
+    sigaction(SIGTERM, &sa, NULL);
+
+    /* Ignore SIGPIPE so writing to closed sockets returns EPIPE instead of terminating */
+    signal(SIGPIPE, SIG_IGN);
+
+    LOG_INFO("Starting NetRelay - Milestone 1 (Core I/O & Non-Blocking epoll)");
+
+    g_loop = event_loop_create(1024);
+    if (!g_loop) {
+        LOG_ERROR("Failed to create event loop");
         return EXIT_FAILURE;
-
-    printf("xlb listening on port %d\n", LISTEN_PORT);
-
-    for (;;) {
-        struct sockaddr_in client_addr;
-        socklen_t addr_len = sizeof(client_addr);
-
-        int client_fd = accept(listener,
-                               (struct sockaddr *)&client_addr,
-                               &addr_len); 
-                               // accepts an incoming connection
-
-        if (client_fd == -1) {
-            if (errno == EINTR)
-                continue;
-
-            perror("accept");
-            continue;
-        }
-
-        printf("Client connected\n");
-
-        int backend_fd = connect_backend();
-
-        if (backend_fd == -1) {
-            close(client_fd);
-            continue;
-        }
-
-        relay(client_fd, backend_fd);
-
-        close(client_fd);
-        close(backend_fd);
-
-        printf("Client disconnected\n");
     }
 
-    close(listener);
-    return EXIT_SUCCESS;
+    listener_t *listener = listener_create(bind_ip, listen_port,
+                                           PROXY_MODE_L4_TCP,
+                                           on_client_accepted,
+                                           NULL);
+    if (!listener) {
+        LOG_ERROR("Failed to create listener on port %u", listen_port);
+        event_loop_destroy(g_loop);
+        return EXIT_FAILURE;
+    }
+
+    if (listener_start(listener, g_loop) == -1) {
+        LOG_ERROR("Failed to start listener in event loop");
+        listener_destroy(listener);
+        event_loop_destroy(g_loop);
+        return EXIT_FAILURE;
+    }
+
+    LOG_INFO("NetRelay running. Listening on %s:%u (Press Ctrl+C to stop)", bind_ip, listen_port);
+
+    /* Run the single-threaded epoll event loop */
+    int rc = event_loop_run(g_loop, -1);
+    if (rc == -1) {
+        LOG_ERROR("Event loop exited with error");
+    }
+
+    LOG_INFO("Cleaning up resources...");
+    listener_destroy(listener);
+    event_loop_destroy(g_loop);
+    LOG_INFO("NetRelay shutdown complete");
+
+    return rc == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
 }
