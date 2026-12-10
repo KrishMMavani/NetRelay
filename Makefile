@@ -1,0 +1,17 @@
+CC = gcc
+CFLAGS = -std=c11 -Wall -Wextra -Wpedantic -g -O0 -Isrc -fsanitize=address,undefined
+
+TARGET = build/main
+OBJ = src/proxy/main.o 
+
+all: $(TARGET)
+
+$(TARGET): $(OBJ)
+	$(CC) $(CFLAGS) -o $@ $^
+
+%.o: %.c
+	$(CC) $(CFLAGS) -c $< -o $@ 
+
+.PHONY: clean all
+clean:
+	rm -f $(OBJ) $(TARGET)
