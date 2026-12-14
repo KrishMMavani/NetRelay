@@ -25,9 +25,9 @@ struct event_handler {
 
 event_loop_t *event_loop_create(void);
 void event_loop_destroy(event_loop_t *loop);
-int event_loop_add(event_loop_t* loop, int fd, uint32_t events, event_handler_t *data); // on success return 0
+int event_loop_add(event_loop_t* loop, int fd, uint32_t events, event_handler_t *handler); // on success return 0
 int event_loop_del(event_loop_t* loop, int fd); // on success return 0
-int event_loop_mod(event_loop_t* loop, int fd, uint32_t events, event_handler_t *data); // on success return 0
+int event_loop_mod(event_loop_t* loop, int fd, uint32_t events, event_handler_t *handler); // on success return 0
 // we can put the last argument as epoll_data_t *data, but doing this would hurt us leter in event_loop_run() regarding which callback function should I call for this fd/
 // this way, event_loop will be dependent on many others...but our design is such that...event_loop has only idea of epoll, nothing else
 
