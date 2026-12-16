@@ -8,23 +8,6 @@
 #include <signal.h>
 #include <sys/socket.h>
 
-// test function for event_loop needed to call at handle.cb = on_stdin_ready
-
-// static void on_stdin_ready(event_handler_t *h, uint32_t events){
-//     if (events & EPOLLIN) {
-//         char buf[256];
-//         ssize_t n = read(h->fd, buf, sizeof(buf) - 1);
-//         if (n > 0) {
-//             buf[n] = '\0';
-//             printf("Read %zd bytes: %s", n, buf);
-//             if (strncmp(buf, "quit", 4) == 0) event_loop_stop(h->data);
-//         } else { /* n == 0 (Ctrl+D EOF) or n == -1 (error) */
-//             if (n == -1) perror("read");
-//             event_loop_stop(h->data);
-//         }
-//     }
-// }
-
 static void on_client_accept(int client_fd, const struct sockaddr_in *client_addr, proxy_mode_t mode, void *user_data) {
     (void) mode;
     (void) user_data;
