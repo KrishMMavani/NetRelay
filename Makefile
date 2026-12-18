@@ -2,7 +2,7 @@ CC = gcc
 CFLAGS = -std=c11 -Wall -Wextra -Wpedantic -g -O0 -Isrc -fsanitize=address,undefined
 
 TARGET = build/main
-OBJ = src/proxy/main.o src/core/event_loop.o src/core/listener.o src/core/connection.o
+OBJ = src/proxy/main.o src/core/event_loop.o src/core/listener.o src/core/connection.o src/common/buffer.o
 
 all: $(TARGET)
 
