@@ -9,43 +9,7 @@
 #include <sys/socket.h>
 #include "core/connection.h"
 #include <errno.h>
-
-static void echo_on_client(connection_t *conn, uint32_t events) {
-    if(events & (EPOLLERR | EPOLLHUP)) {
-        conn_manager_close_connection(conn->mgr, conn);
-        return;
-    }
-    if(events & EPOLLIN) {
-        char buf[4096];
-        ssize_t n = recv(conn->client_fd, buf, sizeof(buf), 0);
-        if(n > 0) {
-            if(send(conn->client_fd, buf, (size_t)n, MSG_NOSIGNAL) == -1) {
-                if(errno != EAGAIN && errno != EWOULDBLOCK){
-                    conn_manager_close_connection(conn->mgr, conn);
-                    return;
-                }
-            }
-        }else if(n == 0){
-            printf("Conn %llu closed\n", (unsigned long long)conn->id);
-            conn_manager_close_connection(conn->mgr, conn);
-        }else if(n == -1) {
-            if(errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) {
-                perror("recv");
-                conn_manager_close_connection(conn->mgr, conn);
-            }
-        }
-    }
-}
-
-static void echo_on_backend(connection_t *conn, uint32_t events) {
-    (void)conn;
-    (void)events;
-}
-
-static void echo_on_close(connection_t *conn) {
-    printf("cleaning up conn %llu\n", (unsigned long long)conn->id);
-    // conn_manager_destroy(conn->mgr);
-}
+#include "proxy/l4_handler.h"
 
 static event_loop_t *g_loop = NULL;
 static void handle_signal(int sig) {
@@ -54,12 +18,6 @@ static void handle_signal(int sig) {
         event_loop_stop(g_loop);
     }
 }
-
-static const conn_protocol_ops_t g_echo_ops = {
-    .on_client  = echo_on_client,
-    .on_backend = echo_on_backend,
-    .on_close   = echo_on_close
-};
 
 static void on_client_accept(int client_fd, const struct sockaddr_in *client_addr, proxy_mode_t mode, void *user_data) {
     char ip_str[INET_ADDRSTRLEN];
@@ -72,12 +30,16 @@ static void on_client_accept(int client_fd, const struct sockaddr_in *client_add
 
     printf("IP : %s, Port : %d\n", ip_str, port);
     conn_manager_t *mgr = user_data;
-    connection_t *conn = conn_manager_new_connection(mgr, client_fd, client_addr, mode, &g_echo_ops);
+    connection_t *conn = conn_manager_new_connection(mgr, client_fd, client_addr, mode, l4_handle_ops());
     if (!conn) {
         close(client_fd);
+        return;
+    }
+    if(l4_handler_start(conn, "0.0.0.0", 8081) == -1) {
+        conn_manager_close_connection(conn->mgr, conn);
+        return;
     }
 }
-
 
 int main(void) {
     struct sigaction sa = {0};
