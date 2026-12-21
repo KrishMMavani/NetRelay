@@ -158,32 +158,32 @@ static void l4_on_backend(connection_t *conn, uint32_t events) {
     }
     else if(conn->state == CONN_STATE_CONNECTED) {
         if ((events & EPOLLERR) || ((events & EPOLLHUP) && !(events & EPOLLIN))) {
-    conn_manager_close_connection(conn->mgr, conn);
-    return;
-}
-if (events & EPOLLIN) {
-    if (l4_read_into_buf(conn->backend_fd, &ctx->b2c, &ctx->backend_eof) == -1) {
-        conn_manager_close_connection(conn->mgr, conn);
-        return;
-    }
-    if (buf_len(&ctx->b2c) > 0 && l4_flush_buf(conn->client_fd, &ctx->b2c) == -1) {
-        conn_manager_close_connection(conn->mgr, conn);
-        return;
-    }
-}
-if ((events & EPOLLOUT) && l4_flush_buf(conn->backend_fd, &ctx->c2b) == -1) {
-    conn_manager_close_connection(conn->mgr, conn);
-    return;
-}
-if ((ctx->client_eof && buf_len(&ctx->c2b) == 0) ||
-    (ctx->backend_eof && buf_len(&ctx->b2c) == 0)) {
-    conn_manager_close_connection(conn->mgr, conn);
-    return;
-}
-if (l4_update_events(conn) == -1) {
-    conn_manager_close_connection(conn->mgr, conn);
-    return;
-}
+            conn_manager_close_connection(conn->mgr, conn);
+            return;
+        }
+        if (events & EPOLLIN) {
+            if (l4_read_into_buf(conn->backend_fd, &ctx->b2c, &ctx->backend_eof) == -1) {
+                conn_manager_close_connection(conn->mgr, conn);
+                return;
+            }
+            if (buf_len(&ctx->b2c) > 0 && l4_flush_buf(conn->client_fd, &ctx->b2c) == -1) {
+                conn_manager_close_connection(conn->mgr, conn);
+                return;
+            }
+        }
+        if ((events & EPOLLOUT) && l4_flush_buf(conn->backend_fd, &ctx->c2b) == -1) {
+            conn_manager_close_connection(conn->mgr, conn);
+            return;
+        }
+        if ((ctx->client_eof && buf_len(&ctx->c2b) == 0) ||
+            (ctx->backend_eof && buf_len(&ctx->b2c) == 0)) {
+            conn_manager_close_connection(conn->mgr, conn);
+            return;
+        }
+        if (l4_update_events(conn) == -1) {
+            conn_manager_close_connection(conn->mgr, conn);
+            return;
+        }
     } 
 }
 
