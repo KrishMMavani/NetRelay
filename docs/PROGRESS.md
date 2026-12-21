@@ -7,63 +7,61 @@
 
 ## 1. Current Repository State
 
-- **Active Branch:** `main` (commit `38591da`: `feat(core): implement event_loop and verify with stdin`)
+- **Active Branch:** `main` (commit `20cb2c3`: `feat(l4): implemented 2 way communicating l4 handler`, pushed to `origin/main`)
 - **Existing Files (compiles cleanly with 0 warnings under ASan + UBSan):**
-  - `Makefile` — Builds `src/proxy/main.o` and `src/core/event_loop.o` into `build/main`
-  - `src/core/event_loop.h` — Defines `MAX_EVENTS` (1024), `event_loop_t` (fixed `events[MAX_EVENTS]` array), `event_cb_fn`, `struct event_handler`, and the 7 `event_loop_*` functions
-  - `src/core/event_loop.c` — Implements `create`, `destroy`, `add`, `mod`, `del`, `run`, and `stop` using Linux Level-Triggered `epoll`
-  - `src/proxy/main.c` — Verifies `event_loop` live using `STDIN_FILENO` (`fd 0`) with `on_stdin_ready()` reading input and stopping on `"quit"` or EOF (`Ctrl+D`)
+  - `Makefile` — Builds `main.o`, `event_loop.o`, `listener.o`, `connection.o`, `buffer.o`, `l4_handler.o` into `build/main`
+  - `src/common/buffer.{h,c}` — 16 KB zero-copy circular ring buffer (`head`, `tail`, `len`, `buf_readable_contig`, `buf_writable_contig`, `buf_commit_read`, `buf_commit_write`)
+  - `src/core/event_loop.{h,c}` — Single Level-Triggered `epoll` engine with `event_handler_t` dispatch
+  - `src/core/listener.{h,c}` — Non-blocking IPv4 listener (`SO_REUSEADDR`, `accept4` drain loop)
+  - `src/core/connection.{h,c}` — Common `connection_t`, intrusive doubly-linked list (`active_head`), `conn_protocol_ops_t` vtable, `conn_attach_backend`, safe close & manager destroy
+  - `src/proxy/l4_handler.{h,c}` — Async backend `connect()` (`EINPROGRESS` + `SO_ERROR`), `c2b`/`b2c` ring buffers, bidirectional `recv`/`send` relay, dynamic `EPOLLIN`/`EPOLLOUT` backpressure
+  - `src/proxy/main.c` — Boots `g_loop`, `mgr`, `listener` (`0.0.0.0:8080`), forwards to backend `127.0.0.1:8081` via `l4_handler`, handles `SIGINT`/`SIGTERM`/`SIGPIPE`
   - `docs/01-requirements.md`, `docs/02-high-level-design.md`, `docs/03-module-breakdown.md`
-- **Tiny Optional Cleanups (can tidy anytime):**
-  - In `Makefile`: add `@mkdir -p build` before linking so fresh clones don't fail if `build/` doesn't exist yet.
-  - In `src/proxy/main.c`: call `event_loop_destroy(loop)` before returning on `event_loop_add`/`event_loop_run` failure, and return `1` (instead of `-1`) from `main()` on error.
+- **Tiny Optional Cleanups:**
+  - In `Makefile`: add `@mkdir -p build` before linking for fresh clones.
+  - In `src/proxy/l4_handler.{h,c}`: tidy indentation in `l4_update_events` / `l4_on_backend`, fix `"connnect"`/`"connnected"` typos, and optionally rename `l4_handle_ops` $\rightarrow$ `l4_handler_ops`.
+  - In `src/proxy/l4_handler.c`: verify `l4_on_close` checks `conn->proto_ctx` safely (done: `free(NULL)` is safe).
 
 ---
 
 ## 2. Roadmap Checkpoints
 
 - [x] **Step 0:** Clean repository baseline, strict `Makefile` with ASan/UBSan, minimal `main.c`
-- [ ] **Milestone 1:** Core I/O Engine (`event_loop`) & Listener (`listener`) — **IN PROGRESS**
-  - [x] Step 1.1: Design `src/core/event_loop.h` (struct + `event_handler_t` + 7 signatures)
-  - [x] Step 1.2: Implement `src/core/event_loop.c` and verify live with `STDIN_FILENO` (`fd 0`)
-  - [ ] Step 1.3: Theory & paper design for `src/core/listener.{h,c}` (non-blocking `socket`, `SO_REUSEADDR`, `bind`, `listen`, `accept4` drain loop) — **NEXT**
-  - [ ] Step 1.4: Implement `src/core/listener.{h,c}`, wire with `event_loop` in `src/proxy/main.c`, and test concurrent TCP clients (`nc` / `curl`)
-- [ ] **Milestone 2:** Connection Manager (`src/core/connection.{h,c}`)
-- [ ] **Milestone 3:** Non-Blocking L4 TCP Proxy (non-blocking `connect`, buffers, backpressure, half-close)
+- [x] **Milestone 1:** Core I/O Engine (`event_loop`) & Listener (`listener`)
+  - [x] Step 1.1–1.2: `src/core/event_loop.{h,c}` verified with `STDIN_FILENO`
+  - [x] Step 1.3–1.4: `src/core/listener.{h,c}` verified accepting TCP clients
+- [x] **Milestone 2:** Connection Manager (`src/core/connection.{h,c}`) verified with multi-client echo
+- [ ] **Milestone 3:** Non-Blocking L4 TCP Proxy — **IN PROGRESS**
+  - [x] Step 3.1: Circular ring buffer (`src/common/buffer.{h,c}`)
+  - [x] Step 3.2: Async backend `connect()` (`EINPROGRESS` + `getsockopt(SO_ERROR)`)
+  - [x] Step 3.3: Bidirectional `recv`/`send` relay & dynamic `EPOLLIN`/`EPOLLOUT` backpressure (verified live across 3 terminals: `t1` client $\leftrightarrow$ `t2` `:8080` $\leftrightarrow$ `t3` `:8081`)
+  - [ ] Step 3.4: TCP Half-Close (`shutdown(SHUT_WR)`) & same-batch `epoll` deferred cleanup (`closing_head` + `post_cb`) — **NEXT**
 - [ ] **Milestone 4:** Backend Manager, Round-Robin Load Balancer & Active TCP Health Checks
 - [ ] **Milestone 5:** HTTP/1.1 Parser & L7 HTTP Reverse Proxy (with keep-alive)
-- [ ] **Milestone 6:** Observability, Testing & Edge-Triggered (`EPOLLET`) Exploration
+- [ ] **Milestone 6:** Observability, Automated Tests & Edge-Triggered (`EPOLLET`) Exploration
 
 ---
 
 ## 3. Concepts Mastered So Far
 
-- **Build & Sanitizer Basics:** Two-step `.c -> .o -> build/main`, `%.o: %.c` with `$<` and `$@`, `-Isrc` include resolution, LeakSanitizer/ASan catching unfreed heap allocations.
-- **C Fundamentals:**
-  - `void` vs `void *` (implicit conversion of object pointers to/from `void *` in `ev.data.ptr`).
-  - Heap allocation (`calloc`) vs uninitialized pointers; returning `NULL` (not `1`) on allocation failure; avoiding dangling pointers after `free()`.
-  - Passing structs by pointer (`event_loop_t *`), include guards (`#ifndef ... #define ... #endif`), avoiding global definitions in `.h` files, zero-based array indexing (`0 .. n-1`).
-- **Linux `epoll` Mechanics (Level-Triggered):**
-  - One `epoll_fd` created once via `epoll_create1(EPOLL_CLOEXEC)` (not `FD_CLOEXEC`).
-  - `epoll_ctl(ADD/MOD/DEL)` + `struct epoll_event ev = {0}`.
-  - `epoll_wait()` inside `while (loop->running)` handling `EINTR`.
-  - Observed live: in Level-Triggered mode, if an `EPOLLIN` handler does **not** `read()` from the FD, `epoll_wait()` fires continuously on every iteration until the kernel buffer is drained.
-  - Decoupling via `event_handler_t` (`fd`, `cb`, `data`) so `event_loop` stays protocol-agnostic.
+- **Build & C Safety:** Separate compilation, `-Isrc`, `-Wall -Wextra -Wpedantic`, ASan/UBSan leak & UB detection, single ownership / commit-point rule (`conn->proto_ctx = ctx` at the end of `l4_handler_start`), `sizeof(*ctx)` vs `sizeof(ctx)`, `perror` vs `strerror(err)`.
+- **Data Structures & Architecture:**
+  - Strict DAG layering with callbacks (`event_handler_t`, `listener_accept_cb`, `conn_protocol_ops_t`).
+  - Intrusive doubly-linked list (`prev`/`next` in `connection_t`) for $O(1)$ insert/remove without moving `epoll` `data.ptr` addresses.
+  - Zero-copy circular ring buffer (`head`, `tail`, `len`, `*_contig` helpers for `recv`/`send` across the wrap-around seam).
+- **Linux Networking (Level-Triggered `epoll`):**
+  - `socket`, `setsockopt(SO_REUSEADDR)`, `bind`, `listen`, `accept4` drain loop, `connect(EINPROGRESS)`, `getsockopt(SO_ERROR)`, `recv`, `send(MSG_NOSIGNAL)`, `SIGPIPE` ignore.
+  - Direction mental model: `EPOLLIN` = socket $\rightarrow$ INTO buffer (`client_fd` $\rightarrow$ `c2b`, `backend_fd` $\rightarrow$ `b2c`); `EPOLLOUT` = FROM buffer $\rightarrow$ OUT to socket (`c2b` $\rightarrow$ `backend_fd`, `b2c` $\rightarrow$ `client_fd`).
+  - `EOF` (`recv() == 0`), draining remaining buffer before closing, `EPOLLIN | EPOLLHUP` ordering, dynamic `EPOLLIN`/`EPOLLOUT` backpressure toggling.
 
 ---
 
 ## 4. Exact Current Task (Resume Here!)
 
-**Milestone 1 — Step 1.3: Theory & Paper Design of `listener` (`src/core/listener.h`)**
+**Milestone 3 — Step 3.4: TCP Half-Close (`SHUT_WR`) & Same-Batch `epoll` Safe Deferred Cleanup**
 
-1. **First (Theory & `man` pages):** Explain the fundamentals of TCP server sockets before coding:
-   - `man 2 socket` (`AF_INET`, `SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC`)
-   - `man 7 socket` (`SO_REUSEADDR` and TCP `TIME_WAIT`)
-   - `man 2 bind` & `man 7 ip` (`struct sockaddr_in`, `htons()`, `htonl(INADDR_ANY)`, `inet_pton()`)
-   - `man 2 listen` (SYN queue vs accept queue / `backlog`)
-   - `man 2 accept4` (why the listening socket must be non-blocking, and draining with a `while` loop until `EAGAIN`/`EWOULDBLOCK` + handling `EINTR` / `ECONNABORTED`)
-2. **Then (User designs `listener.h` on paper):**
-   Using the **Wishful Thinking + Empty Struct** method, let the user propose:
-   - `proxy_mode_t` (`L4_TCP` / `L7_HTTP`)
-   - `listener_t` fields (including embedding `event_handler_t` and `on_accept` callback)
-   - `listener_create`, `listener_start`, `listener_destroy` signatures.
+1. **Theory & Kernel Fact Card first (before coding!):**
+   - `man 2 shutdown` (`SHUT_WR`): sending TCP `FIN` in one direction while keeping the reverse direction open to receive the remaining response (e.g., when a client sends a request and immediately calls `shutdown(SHUT_WR)`).
+   - How `client_shut_wr` and `backend_shut_wr` (already in `l4_conn_ctx_t`!) prevent calling `shutdown()` twice, and closing `conn` only once **both** directions have reached EOF and drained both buffers.
+   - Same-batch `epoll_wait()` use-after-free trap: if `events[0]` (`client_fd`) and `events[1]` (`backend_fd`) fire for the same `conn` in one tick and `events[0]` frees `conn`, `events[1]` accesses freed memory. Fix with an optional `post_cb` hook on `event_loop` + `closing_head` list in `conn_manager`.
+2. **Then:** Give LeetCode-style Problem Specs for each small piece and test with a half-close Python/netcat client (`t1` sends data + `shutdown(SHUT_WR)`, `t3` still replies!).
