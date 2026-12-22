@@ -35,7 +35,7 @@ static void on_client_accept(int client_fd, const struct sockaddr_in *client_add
         close(client_fd);
         return;
     }
-    if(l4_handler_start(conn, "0.0.0.0", 8081) == -1) {
+    if(l4_handler_start(conn, "127.0.0.1", 8081) == -1) {
         conn_manager_close_connection(conn->mgr, conn);
         return;
     }
@@ -58,7 +58,7 @@ int main(void) {
         return 1;
     }
 
-    listener_t *l = listener_create("0.0.0.0", 8080, PROXY_MODE_L4_TCP,
+    listener_t *l = listener_create("127.0.0.1", 8080, PROXY_MODE_L4_TCP,
                                     on_client_accept, mgr);
     if (!l) {
         conn_manager_destroy(mgr);
@@ -71,7 +71,7 @@ int main(void) {
         event_loop_destroy(g_loop);
         return 1;
     }
-    printf("Listening on 0.0.0.0:8080...\n");
+    printf("Listening on 127.0.0.1:8080...\n");
     int rc = event_loop_run(g_loop, -1);
     listener_destroy(l);
     conn_manager_destroy(mgr);
