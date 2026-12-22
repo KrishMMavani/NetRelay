@@ -15,6 +15,47 @@ static void l4_on_close(connection_t *conn) {
     conn->proto_ctx = NULL;
 }
 
+static int l4_check_half_close(connection_t *conn) {
+    l4_conn_ctx_t *ctx = conn->proto_ctx;
+    if(!ctx) {
+        return -1;
+    }
+
+    // client is done sending, half-close backend's write side
+
+    if(conn->state == CONN_STATE_CONNECTED && ctx->client_eof && buf_len(&ctx->c2b) == 0 && !ctx->backend_shut_wr) {
+        if(shutdown(conn->backend_fd, SHUT_WR) == -1) {
+            if(errno != ENOTCONN) {
+                perror("shutdown");
+                conn_manager_close_connection(conn->mgr, conn);
+                return 1;
+            }
+        }
+        ctx->backend_shut_wr = 1;
+    }
+
+    // backend is done sending, half-close client's write side
+
+    if(conn->state == CONN_STATE_CONNECTED && ctx->backend_eof && buf_len(&ctx->b2c) == 0 && !ctx->client_shut_wr) {
+        if(shutdown(conn->client_fd, SHUT_WR) == -1) {
+            if(errno != ENOTCONN) {
+                perror("shutdown");
+                conn_manager_close_connection(conn->mgr, conn);
+                return 1;
+            }
+        }
+        ctx->client_shut_wr = 1;
+    }
+
+    // both direction completely done -> full close
+
+    if(ctx->client_eof && buf_len(&ctx->c2b) == 0 && ctx->backend_eof && buf_len(&ctx->b2c) == 0) {
+        conn_manager_close_connection(conn->mgr, conn);
+        return 1;
+    }
+    return 0;
+}
+
 static int l4_update_events(connection_t *conn) {
     l4_conn_ctx_t *ctx = conn->proto_ctx;
     if (!ctx) return -1;
@@ -115,10 +156,9 @@ static void l4_on_client(connection_t *conn, uint32_t events) {
             return;
         }
     }
-    if((ctx->client_eof && buf_len(&ctx->c2b) == 0) || (ctx->backend_eof && buf_len(&ctx->b2c) == 0)) {
-        conn_manager_close_connection(conn->mgr, conn);
-        return;
-    }
+    
+    if (l4_check_half_close(conn)) return;
+    
     if(l4_update_events(conn) == -1) {
         conn_manager_close_connection(conn->mgr, conn);
         return;
@@ -145,10 +185,9 @@ static void l4_on_backend(connection_t *conn, uint32_t events) {
         }
 
         conn->state = CONN_STATE_CONNECTED;
-        if(buf_len(&ctx->c2b) > 0 && l4_flush_buf(conn->backend_fd, &ctx->c2b) == -1) {
-            conn_manager_close_connection(conn->mgr, conn);
-            return;
-        }
+
+        if (l4_check_half_close(conn)) return;
+
         if(l4_update_events(conn) == -1) {
             conn_manager_close_connection(conn->mgr, conn);
             return;
@@ -175,11 +214,9 @@ static void l4_on_backend(connection_t *conn, uint32_t events) {
             conn_manager_close_connection(conn->mgr, conn);
             return;
         }
-        if ((ctx->client_eof && buf_len(&ctx->c2b) == 0) ||
-            (ctx->backend_eof && buf_len(&ctx->b2c) == 0)) {
-            conn_manager_close_connection(conn->mgr, conn);
-            return;
-        }
+
+        if (l4_check_half_close(conn)) return;
+        
         if (l4_update_events(conn) == -1) {
             conn_manager_close_connection(conn->mgr, conn);
             return;
