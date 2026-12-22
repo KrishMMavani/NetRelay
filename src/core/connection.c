@@ -4,6 +4,18 @@
 #include <stdio.h>
 #include <unistd.h>
 
+static void conn_manager_flush_closed(void *user_data) {
+    conn_manager_t *mgr = user_data;
+    if(!mgr) {
+        return;
+    }
+    while(mgr->closing_head != NULL) {
+        connection_t *conn = mgr->closing_head;
+        mgr->closing_head = conn->next;
+        free(conn);
+    }
+}
+
 conn_manager_t *conn_manager_create(event_loop_t *loop) {
     if(!loop){
         return NULL;
@@ -18,8 +30,10 @@ conn_manager_t *conn_manager_create(event_loop_t *loop) {
     mgr->active_head = NULL;
     mgr->loop = loop;
     mgr->next_conn_id = 1;
+    event_loop_set_post_cb(loop, conn_manager_flush_closed, mgr);
     return mgr;
 }
+
 
 // private helper function to insert conn at front of LL
 static void list_add_active(conn_manager_t *mgr, connection_t *conn) {
@@ -144,7 +158,9 @@ void conn_manager_close_connection(conn_manager_t *mgr, connection_t *conn){
         conn->ops->on_close(conn);
     }
     list_remove_active(mgr, conn);
-    free(conn);
+
+    conn->next = mgr->closing_head;
+    mgr->closing_head = conn;
 }
 
 void conn_manager_destroy(conn_manager_t *mgr) {
@@ -156,5 +172,10 @@ void conn_manager_destroy(conn_manager_t *mgr) {
         conn_manager_close_connection(mgr, cur);
         cur = next;
     }
+
+    conn_manager_flush_closed(mgr);
+
+    event_loop_set_post_cb(mgr->loop, NULL, NULL);
+
     free(mgr);
 }

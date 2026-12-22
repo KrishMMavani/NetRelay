@@ -52,6 +52,7 @@ struct conn_manager{
     connection_t *active_head;
     size_t active_count;
     uint64_t next_conn_id;
+    connection_t *closing_head;
 };
 
 conn_manager_t *conn_manager_create(event_loop_t *loop);

@@ -22,6 +22,14 @@ event_loop_t *event_loop_create(void){
     return loop;
 }
 
+void event_loop_set_post_cb(event_loop_t *loop, event_loop_post_cb cb, void *user_data) {
+    if(!loop) {
+        return;
+    }
+    loop->post_cb = cb;
+    loop->post_data = user_data;
+}
+
 void event_loop_destroy(event_loop_t *loop){
     if (!loop) return;
     if (loop->epoll_fd >= 0){
@@ -100,6 +108,9 @@ int event_loop_run(event_loop_t* loop, int timeout) {
             if(h && h->cb){
                 h->cb(h, loop->events[i].events);
             }
+        }
+        if(loop->post_cb != NULL) {
+            loop->post_cb(loop->post_data);
         }
     }
     return 0;
