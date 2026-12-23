@@ -10,6 +10,7 @@
 #include "core/connection.h"
 #include <errno.h>
 #include "proxy/l4_handler.h"
+#include "lb/load_balancer.h"
 
 static event_loop_t *g_loop = NULL;
 static void handle_signal(int sig) {
@@ -18,6 +19,11 @@ static void handle_signal(int sig) {
         event_loop_stop(g_loop);
     }
 }
+
+typedef struct {
+    conn_manager_t  *mgr;
+    load_balancer_t *lb;
+} proxy_ctx_t;
 
 static void on_client_accept(int client_fd, const struct sockaddr_in *client_addr, proxy_mode_t mode, void *user_data) {
     char ip_str[INET_ADDRSTRLEN];
@@ -29,16 +35,25 @@ static void on_client_accept(int client_fd, const struct sockaddr_in *client_add
     uint16_t port = ntohs(client_addr->sin_port);
 
     printf("IP : %s, Port : %d\n", ip_str, port);
-    conn_manager_t *mgr = user_data;
-    connection_t *conn = conn_manager_new_connection(mgr, client_fd, client_addr, mode, l4_handle_ops());
+
+    proxy_ctx_t *app = user_data;
+    backend_t *b = lb_select_backend(app->lb);
+    if(!b) {
+        printf("No Healthy Backend\n");
+        close(client_fd);
+        return;
+    }
+
+    connection_t *conn = conn_manager_new_connection(app->mgr, client_fd, client_addr, mode, l4_handle_ops());
     if (!conn) {
         close(client_fd);
         return;
     }
-    if(l4_handler_start(conn, "127.0.0.1", 8081) == -1) {
+    if(l4_handler_start(conn, b->ip, b->port) == -1) {
         conn_manager_close_connection(conn->mgr, conn);
         return;
     }
+    printf("Routing conn #%llu -> %s:%u\n", (unsigned long long)conn->id, b->ip, b->port);
 }
 
 int main(void) {
@@ -53,13 +68,20 @@ int main(void) {
         return 1;
     }
     conn_manager_t* mgr = conn_manager_create(g_loop);
+    backend_pool_t *pool = backend_pool_create();
+    backend_pool_add(pool, "127.0.0.1", 8081);
+    backend_pool_add(pool, "127.0.0.1", 8082);
+
+    load_balancer_t *lb = lb_create(pool);
+    proxy_ctx_t app = { .mgr = mgr, .lb = lb };
+
     if(!mgr){
         event_loop_destroy(g_loop);
         return 1;
     }
 
     listener_t *l = listener_create("127.0.0.1", 8080, PROXY_MODE_L4_TCP,
-                                    on_client_accept, mgr);
+                                    on_client_accept, &app);
     if (!l) {
         conn_manager_destroy(mgr);
         event_loop_destroy(g_loop);
@@ -68,13 +90,18 @@ int main(void) {
     if (listener_start(l, g_loop) == -1) {
         listener_destroy(l);
         conn_manager_destroy(mgr);
+        lb_destroy(lb);
+        backend_pool_destroy(pool);
         event_loop_destroy(g_loop);
+        
         return 1;
     }
     printf("Listening on 127.0.0.1:8080...\n");
     int rc = event_loop_run(g_loop, -1);
     listener_destroy(l);
     conn_manager_destroy(mgr);
+    lb_destroy(lb);
+    backend_pool_destroy(pool);
     event_loop_destroy(g_loop);
     g_loop = NULL;
     return (rc == -1) ? 1 : 0;
