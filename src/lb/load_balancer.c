@@ -26,15 +26,19 @@ void lb_destroy(load_balancer_t *lb) {
 }
 
 backend_t *lb_select_backend(load_balancer_t *lb) {
-    if(!lb || !lb->pool || lb->pool->count == 0) {
+    if(!lb || !lb->pool) {
         return NULL;
     }
-    for(size_t i = 0; i < lb->pool->count; i++) {
-        size_t idx = (lb->next_idx + i) % lb->pool->count;
+    size_t count = lb->pool->count;
+    if(count == 0) {
+        return NULL;
+    }
+    for(size_t i = 0; i < count; i++) {
+        size_t idx = (lb->next_idx + i) % count;
         backend_t *b = backend_pool_get(lb->pool, idx);
 
         if(b && b->health == BACKEND_HEALTHY) {
-            lb->next_idx = (idx + 1) % lb->pool->count;
+            lb->next_idx = (idx + 1) % count;
             return b;
         }
     }
