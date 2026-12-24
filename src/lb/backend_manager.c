@@ -50,7 +50,7 @@ void backend_set_health(backend_t *backend, backend_health_t health) {
         return;
     }
     if(backend->health != health) {
-        printf("IP: %s\t Port: %u\t Health: %s\n", backend->ip, backend->port, backend->health == BACKEND_HEALTHY ? "HEALTHY" : "NOT_HEALTHY");
         backend->health = health;
+        printf("IP: %s\t Port: %u\t Health: %s\n", backend->ip, backend->port, backend->health == BACKEND_HEALTHY ? "HEALTHY" : "NOT_HEALTHY");
     }
 }

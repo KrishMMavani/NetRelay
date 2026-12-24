@@ -11,6 +11,7 @@
 #include <errno.h>
 #include "proxy/l4_handler.h"
 #include "lb/load_balancer.h"
+#include "lb/health_check.h"
 
 static event_loop_t *g_loop = NULL;
 static void handle_signal(int sig) {
@@ -71,11 +72,15 @@ int main(void) {
     backend_pool_t *pool = backend_pool_create();
     backend_pool_add(pool, "127.0.0.1", 8081);
     backend_pool_add(pool, "127.0.0.1", 8082);
-
+    health_checker_t *hc = health_checker_create(pool, 2);
+    health_checker_start(hc, g_loop);
     load_balancer_t *lb = lb_create(pool);
     proxy_ctx_t app = { .mgr = mgr, .lb = lb };
 
     if(!mgr){
+        lb_destroy(lb);
+        health_checker_destroy(hc);
+        backend_pool_destroy(pool);
         event_loop_destroy(g_loop);
         return 1;
     }
@@ -84,6 +89,9 @@ int main(void) {
                                     on_client_accept, &app);
     if (!l) {
         conn_manager_destroy(mgr);
+        lb_destroy(lb);
+        health_checker_destroy(hc);
+        backend_pool_destroy(pool);
         event_loop_destroy(g_loop);
         return 1;
     }
@@ -91,6 +99,7 @@ int main(void) {
         listener_destroy(l);
         conn_manager_destroy(mgr);
         lb_destroy(lb);
+        health_checker_destroy(hc);
         backend_pool_destroy(pool);
         event_loop_destroy(g_loop);
         
@@ -101,6 +110,7 @@ int main(void) {
     listener_destroy(l);
     conn_manager_destroy(mgr);
     lb_destroy(lb);
+    health_checker_destroy(hc);
     backend_pool_destroy(pool);
     event_loop_destroy(g_loop);
     g_loop = NULL;
