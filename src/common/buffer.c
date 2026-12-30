@@ -92,6 +92,9 @@ size_t buf_peek(const buffer_t *buff, uint8_t *dst, size_t max_len) {
     }else {
         to_copy = max_len;
     }
+    if(to_copy == 0) {
+        return 0;
+    }
     size_t first = buf_readable_contig(buff);
     if(first > to_copy) {
         first = to_copy;
@@ -101,9 +104,6 @@ size_t buf_peek(const buffer_t *buff, uint8_t *dst, size_t max_len) {
     if(first < to_copy) {
         size_t second = to_copy - first;
         memcpy(dst + first, buff->data, second);
-    }
-    if(to_copy == 0) {
-        return 0;
     }
     return to_copy;
 }
