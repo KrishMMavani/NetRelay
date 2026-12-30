@@ -23,5 +23,6 @@ void buf_commit_read(buffer_t *buff, size_t n);
 void buf_commit_write(buffer_t *buff, size_t n);
 size_t buf_len(const buffer_t* buff);
 size_t buf_space(const buffer_t* buff);
+size_t buf_peek(const buffer_t *buff, uint8_t *dst, size_t max_len);
 
 #endif
