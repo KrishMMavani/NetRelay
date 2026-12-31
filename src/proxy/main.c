@@ -10,6 +10,7 @@
 #include "core/connection.h"
 #include <errno.h>
 #include "proxy/l4_handler.h"
+#include "proxy/l7_handler.h"
 #include "lb/load_balancer.h"
 #include "lb/health_check.h"
 
@@ -38,6 +39,20 @@ static void on_client_accept(int client_fd, const struct sockaddr_in *client_add
     printf("IP : %s, Port : %d\n", ip_str, port);
 
     proxy_ctx_t *app = user_data;
+    if (mode == PROXY_MODE_L7_HTTP) {
+        connection_t *conn = conn_manager_new_connection(app->mgr, client_fd, client_addr, mode, l7_handle_ops());
+        if (!conn) {
+            close(client_fd);
+            return;
+        }
+        if (l7_handler_start(conn, app->lb) == -1) {
+            conn_manager_close_connection(conn->mgr, conn);
+            return;
+        }
+        printf("Accepted L7 conn #%llu\n", (unsigned long long)conn->id);
+        return;
+    }
+
     backend_t *b = lb_select_backend(app->lb);
     if(!b) {
         printf("No Healthy Backend\n");
@@ -105,8 +120,30 @@ int main(void) {
         
         return 1;
     }
-    printf("Listening on 127.0.0.1:8080...\n");
+    listener_t *l7 = listener_create("127.0.0.1", 8083, PROXY_MODE_L7_HTTP,
+                                     on_client_accept, &app);
+    if (!l7) {
+        listener_destroy(l);
+        conn_manager_destroy(mgr);
+        lb_destroy(lb);
+        health_checker_destroy(hc);
+        backend_pool_destroy(pool);
+        event_loop_destroy(g_loop);
+        return 1;
+    }
+    if (listener_start(l7, g_loop) == -1) {
+        listener_destroy(l7);
+        listener_destroy(l);
+        conn_manager_destroy(mgr);
+        lb_destroy(lb);
+        health_checker_destroy(hc);
+        backend_pool_destroy(pool);
+        event_loop_destroy(g_loop);
+        return 1;
+    }
+    printf("Listening L4 on 127.0.0.1:8080 and L7 HTTP on 127.0.0.1:8083...\n");
     int rc = event_loop_run(g_loop, -1);
+    listener_destroy(l7);
     listener_destroy(l);
     conn_manager_destroy(mgr);
     lb_destroy(lb);
