@@ -24,6 +24,10 @@ struct l7_conn_ctx {
     l7_state_t state;
 
     http_request_t req;
+    http_response_t res;
+    int res_header_parsed;
+    size_t res_bytes_remaining;
+    int res_done;
     size_t req_to_send;
 
     int client_eof;

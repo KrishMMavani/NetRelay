@@ -7,6 +7,7 @@ OBJ = src/proxy/main.o src/core/event_loop.o src/core/listener.o src/core/connec
 all: $(TARGET)
 
 $(TARGET): $(OBJ)
+	@mkdir -p build
 	$(CC) $(CFLAGS) -o $@ $^
 
 %.o: %.c

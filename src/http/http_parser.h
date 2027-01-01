@@ -8,6 +8,7 @@
 #include <stddef.h>
 
 typedef struct http_request http_request_t;
+typedef struct http_response http_response_t;
 
 typedef enum {
     HTTP_PARSE_OK, 
@@ -27,8 +28,23 @@ struct http_request {
     int keep_alive;
 };
 
+struct http_response {
+    int version_minor;
+    int status_code;
+    size_t content_length;
+    size_t header_length;
+    int has_content_length;
+    int keep_alive;
+    int close_delimited;
+};
+
 void http_request_init(http_request_t *req);
 
 http_parser_result_t http_parse_request(http_request_t *req, const char *data, size_t len, size_t *consumed);
+
+void http_response_init(http_response_t *res);
+
+http_parser_result_t http_parse_response_headers(http_response_t *res, const char *data,
+                                                 size_t len, int is_head_req);
 
 #endif

@@ -138,7 +138,7 @@ static int l7_update_events(connection_t *conn) {
             if(buf_len(&ctx->b2c) > 0) {
                 want_client |= EPOLLOUT;
             }
-            if(!ctx->backend_eof && buf_space(&ctx->b2c) > 0) {
+            if(!ctx->backend_eof && !ctx->res_done && buf_space(&ctx->b2c) > 0) {
                 want_backend |= EPOLLIN;
             }
             break;
@@ -204,8 +204,12 @@ static int l7_flush_req(int fd, buffer_t *buf, size_t *remaining) {
 static void l7_finish_response(connection_t *conn) {
     l7_detach_backend(conn);
     l7_conn_ctx_t *ctx = conn->proto_ctx;
+    http_response_init(&ctx->res);
     if(ctx->req.keep_alive && !ctx->client_eof) {
         conn->state = CONN_STATE_NEW;
+        ctx->res_header_parsed = 0;
+        ctx->res_bytes_remaining = 0;
+        ctx->res_done = 0;
         ctx->state = L7_STATE_READ_REQ;
         http_request_init(&ctx->req);
         if(l7_update_events(conn) == -1) {
@@ -264,12 +268,15 @@ static void l7_on_client(connection_t *conn, uint32_t events) {
             conn_manager_close_connection(conn->mgr, conn);
             return;
         }
-        if(ctx->backend_eof && buf_len(&ctx->b2c) == 0) {
+        if((ctx->res_done || ctx->backend_eof) && buf_len(&ctx->b2c) == 0) {
             l7_finish_response(conn);
             return;
         }
     }
-    l7_update_events(conn);
+    if(l7_update_events(conn) == -1) {
+        conn_manager_close_connection(conn->mgr, conn);
+        return;
+    }
 }
 
 static void l7_on_backend(connection_t *conn, uint32_t events) {
@@ -312,18 +319,56 @@ static void l7_on_backend(connection_t *conn, uint32_t events) {
             ctx->backend_eof = 1;
         }
         if(events & EPOLLIN) {
+            size_t before = buf_len(&ctx->b2c);
             if(l7_read_into_buf(conn->backend_fd, &ctx->b2c, &ctx->backend_eof) == -1) {
                 conn_manager_close_connection(conn->mgr, conn);
                 return;
             }
-            if(buf_len(&ctx->b2c) > 0) {
+            size_t got = buf_len(&ctx->b2c) - before;
+            
+            if(!ctx->res_header_parsed && buf_len(&ctx->b2c) > 0) {
+                uint8_t tmp[BUFFER_SIZE];
+                size_t n = buf_peek(&ctx->b2c, tmp, BUFFER_SIZE);
+                if(n > 0) {
+                    http_parser_result_t res = http_parse_response_headers(&ctx->res, (const char *)tmp, n, strcmp(ctx->req.method, "HEAD") == 0);
+                    if(res == HTTP_PARSE_ERROR) {
+                        conn_manager_close_connection(conn->mgr, conn);
+                        return;
+                    } else if(res == HTTP_PARSE_NEED_MORE) {
+                        if(ctx->backend_eof || buf_space(&ctx->b2c) == 0) {
+                            conn_manager_close_connection(conn->mgr, conn);
+                            return;
+                        }
+                    } else if(res == HTTP_PARSE_OK) {
+                        ctx->res_header_parsed = 1;
+                        if(!ctx->res.close_delimited) {
+                            size_t total = ctx->res.header_length + ctx->res.content_length;
+                            if(n >= total) {
+                                ctx->res_bytes_remaining = 0;
+                                ctx->res_done = 1;
+                            } else {
+                                ctx->res_bytes_remaining = total - n;
+                            }
+                        }
+                    }
+                }
+            } else if(ctx->res_header_parsed && !ctx->res.close_delimited && !ctx->res_done) {
+                if(got >= ctx->res_bytes_remaining) {
+                    ctx->res_bytes_remaining = 0;
+                    ctx->res_done = 1;
+                } else {
+                    ctx->res_bytes_remaining -= got;
+                }
+            }
+
+            if(ctx->res_header_parsed && buf_len(&ctx->b2c) > 0) {
                 if(l7_flush_buf(conn->client_fd, &ctx->b2c) == -1) {
                     conn_manager_close_connection(conn->mgr, conn);
                     return;
                 }
             }
         }
-        if(ctx->backend_eof && buf_len(&ctx->b2c) == 0) {
+        if((ctx->res_done || ctx->backend_eof) && buf_len(&ctx->b2c) == 0) {
             l7_finish_response(conn);
             return;
         }
@@ -361,6 +406,7 @@ int l7_handler_start(connection_t *conn, load_balancer_t *lb) {
     buf_init(&ctx->b2c);
 
     http_request_init(&ctx->req);
+    http_response_init(&ctx->res);
     ctx->state = L7_STATE_READ_REQ;
     ctx->client_events = EPOLLIN;
     ctx->backend_events = 0;
